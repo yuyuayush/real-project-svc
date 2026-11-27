@@ -1,4 +1,5 @@
 import { UserRole } from '../constants/index.js';
+import type { ClientSession } from 'mongoose';
 
 export interface UserPublicProfile {
   id: string;
@@ -8,6 +9,7 @@ export interface UserPublicProfile {
   companyName?: string;
   phone?: string | number;
   avatarUrl?: string;
+  stripeCustomerId?: string;
 }
 
 export interface IUser {
@@ -19,6 +21,7 @@ export interface IUser {
   companyName?: string;
   phone?: string | number;
   avatarUrl?: string;
+  stripeCustomerId?: string;
   addresses?: string[];
   createdAt: Date;
   updatedAt: Date;
@@ -51,10 +54,18 @@ export interface AuthSessionResponse {
   expiresAt: string;
 }
 
+export interface IUserFilter {
+  role?: string;
+  search?: string;
+}
+
 export interface IUserRepository {
   findByEmail(email: string): Promise<IUser | null>;
   findById(id: string): Promise<IUser | null>;
+  findByStripeCustomerId?(stripeCustomerId: string): Promise<IUser | null>;
+  listAll(limit?: number, skip?: number, filter?: IUserFilter): Promise<IUser[]>;
+  count(filter?: IUserFilter): Promise<number>;
   create(userData: Omit<IUser, 'id' | 'createdAt' | 'updatedAt'> & { id?: string }): Promise<IUser>;
-  update(id: string, data: Partial<IUser>): Promise<IUser | null>;
+  update(id: string, data: Partial<IUser>, session?: ClientSession): Promise<IUser | null>;
   seedDefaultUsers(): Promise<void>;
 }

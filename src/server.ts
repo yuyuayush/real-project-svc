@@ -4,8 +4,13 @@ import { createApp } from './app.js';
 import { env } from './config/env.js';
 import { logger } from './config/logger.js';
 import { connectDatabase, disconnectDatabase, isDatabaseConnected } from './config/database.js';
+import { connectRedis, disconnectRedis } from './config/redis.js';
+import { startQueueSystem, stopQueueSystem } from './infrastructure/queue/queue.manager.js';
 import { userRepository } from './repositories/user.repository.js';
+import { productService } from './services/product.service.js';
+import { inventoryService } from './services/inventory.service.js';
 import { initSocket } from './config/socket.js';
+import { paymentScheduler } from './services/payment-scheduler.service.js';
 
 const app = createApp();
 
@@ -14,10 +19,18 @@ let isShuttingDown = false;
 
 async function startServer() {
   await connectDatabase();
-  await userRepository.seedDefaultUsers();
+  await connectRedis();
+  await productService.seedCatalog();
+  await inventoryService.seedCatalog();
 
   server = http.createServer(app);
   initSocket(server);
+
+  // Initialize automated payment reconciliation & recovery schedule
+  paymentScheduler.start();
+
+  // Initialize BullMQ Background Job Architecture
+  await startQueueSystem();
 
   server.listen(env.PORT, () => {
     logger.info(`Server running on port ${env.PORT} (${env.NODE_ENV})`);
@@ -46,10 +59,17 @@ export async function gracefulShutdown(reason: string, exitCode: number = 0) {
 
   logger.info({ reason, exitCode, pid: process.pid }, 'Initiating graceful shutdown sequence...');
 
-  // 1. Close MongoDB connection cleanly
+  // Stop background payment scheduler
+  paymentScheduler.stop();
+
+  // Stop BullMQ queues & workers
+  await stopQueueSystem();
+
+  // 1. Close MongoDB & Redis connections cleanly
   try {
-    logger.info('Closing MongoDB database connections...');
+    logger.info('Closing database and cache connections...');
     await disconnectDatabase();
+    await disconnectRedis();
   } catch (dbErr) {
     logger.error({ dbErr }, 'Error closing database connection');
   }

@@ -10,6 +10,7 @@ export interface CheckoutItemInput {
 }
 
 export interface CreateCheckoutInput {
+  orderId?: string;
   customer: CustomerInfo;
   items: CheckoutItemInput[];
   currency?: string;
@@ -23,4 +24,5 @@ export interface CreateCheckoutInput {
 export interface CheckoutSessionResult {
   url: string;
   sessionId: string;
+  paymentIntentId?: string;
 }

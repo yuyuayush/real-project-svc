@@ -21,6 +21,7 @@ const UserSchema = new Schema<IUserDocument>(
       default: UserRole.ADMIN,
     },
     avatarUrl: { type: String },
+    stripeCustomerId: { type: String, index: true, sparse: true },
     addresses: [{ type: Schema.Types.ObjectId, ref: 'Address' }],
   },
   {

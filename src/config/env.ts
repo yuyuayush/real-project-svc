@@ -26,6 +26,30 @@ const envSchema = z.object({
 
   // Authentication & Security Salt
   AUTH_SALT: z.string().default('payflow_system_salt_sec_9831728347102938'),
+
+  // Email & Background Queue (AWS SES & Redis)
+  SES_SENDER: z.string().email().default('ayushnegi1912@gmail.com'),
+  REDIS_URL: z.string().default('redis://default:dlBCojU8I5mRdc61NupTpQIbzj6PENYk@redis-11724.c80.us-east-1-2.ec2.cloud.redislabs.com:11724'),
+  QUEUE_NAME: z.string().default('mailQueue'),
+  QUEUE_CONCURRENCY: z.coerce.number().default(5),
+  QUEUE_MAX_ATTEMPTS: z.coerce.number().default(3),
+  QUEUE_BACKOFF_DELAY_MS: z.coerce.number().default(2000),
+  RUN_WORKERS_IN_PROCESS: z.coerce.boolean().default(true),
+
+  // Invoices & Seller Details
+  SELLER_COMPANY_NAME: z.string().default('PrimeStore Direct Inc.'),
+  SELLER_TAX_ID: z.string().default('US-EIN-98-7654321'),
+  SELLER_EMAIL: z.string().email().default('billing@primestore.com'),
+  SELLER_PHONE: z.string().default('+1 (555) 234-5678'),
+  SELLER_ADDRESS_LINE1: z.string().default('100 Market Street, Suite 400'),
+  SELLER_ADDRESS_LINE2: z.string().default(''),
+  SELLER_ADDRESS_CITY: z.string().default('San Francisco'),
+  SELLER_ADDRESS_STATE: z.string().default('CA'),
+  SELLER_ADDRESS_POSTAL_CODE: z.string().default('94105'),
+  SELLER_ADDRESS_COUNTRY: z.string().default('US'),
+  INVOICE_STORAGE_DIR: z.string().default('./storage/invoices'),
+  INVOICE_PREFIX: z.string().default('INV'),
+  CREDIT_NOTE_PREFIX: z.string().default('CRN'),
 });
 
 const parsedEnv = envSchema.safeParse(process.env);
@@ -46,3 +70,5 @@ export const env = {
     parsedEnv.data.RESEND_API_KEY.includes('placeholder') ||
     parsedEnv.data.RESEND_API_KEY.startsWith('re_placeholder'),
 };
+
+export type EnvConfig = typeof env;

@@ -5,9 +5,14 @@ import { Order, type EmailSendResult } from '../types/index.js';
 import { renderReceiptEmailHtml, renderReceiptPlainText } from '../templates/email-receipt.template.js';
 import { renderPaymentFailedEmailHtml } from '../templates/email-failed.template.js';
 import { renderRefundEmailHtml } from '../templates/email-refund.template.js';
+import { CustomTransactionalEmailJobData } from '../infrastructure/queue/types/queue.types.js';
 
 export type { EmailSendResult };
 
+/**
+ * Clean, production-ready Email Service for executing transactional emails via Resend / SES.
+ * Background queueing is handled cleanly by EmailProducer, and job execution is handled by BullMQ workers.
+ */
 export class EmailService {
   private resend: Resend | null = null;
 
@@ -21,7 +26,8 @@ export class EmailService {
   }
 
   /**
-   * Send order payment confirmation receipt via Resend
+   * Send order payment confirmation receipt via Resend.
+   * Invoked directly by the BullMQ email worker processor.
    */
   async sendOrderReceipt(order: Order): Promise<EmailSendResult> {
     const to = order.customer.email;
@@ -46,7 +52,7 @@ export class EmailService {
     }
 
     logger.info({ to, orderNumber: order.orderNumber }, '🚀 Sending receipt email via Resend API');
-    
+
     const { data, error } = await this.resend.emails.send({
       from: env.EMAIL_FROM,
       to,
@@ -74,7 +80,7 @@ export class EmailService {
   }
 
   /**
-   * Send payment failure notification via Resend
+   * Send payment failure notification via Resend.
    */
   async sendPaymentFailureAlert(order: Order, reason?: string): Promise<EmailSendResult> {
     const to = order.customer.email;
@@ -105,7 +111,7 @@ export class EmailService {
   }
 
   /**
-   * Send refund confirmation receipt via Resend
+   * Send refund confirmation receipt via Resend.
    */
   async sendRefundConfirmation(
     order: Order,
@@ -142,6 +148,41 @@ export class EmailService {
     logger.info({ messageId: data?.id, orderNumber: order.orderNumber }, '✅ Resend refund receipt sent');
     return { success: true, messageId: data?.id };
   }
+
+  /**
+   * Send custom raw transactional email via Resend.
+   */
+  async sendRawEmail(data: CustomTransactionalEmailJobData): Promise<EmailSendResult> {
+    if (env.isMockResend || !this.resend) {
+      logger.info({ to: data.to, subject: data.subject }, '📨 [MOCK EMAIL] Simulating raw email delivery');
+      return {
+        success: true,
+        messageId: `mock_raw_${Date.now()}`,
+      };
+    }
+
+    const res = await this.resend.emails.send({
+      from: env.EMAIL_FROM,
+      to: data.to,
+      subject: data.subject,
+      html: data.html,
+      text: data.text,
+      headers: data.headers,
+    });
+
+    if (res.error) {
+      return { success: false, error: res.error.message };
+    }
+
+    return { success: true, messageId: res.data?.id };
+  }
+
+  // Aliases for backwards compatibility with test fixtures and legacy callers
+  sendOrderReceiptDirect = (order: Order) => this.sendOrderReceipt(order);
+  sendPaymentFailureAlertDirect = (order: Order, reason?: string) => this.sendPaymentFailureAlert(order, reason);
+  sendRefundConfirmationDirect = (order: Order, refundAmountInCents?: number, reason?: string) =>
+    this.sendRefundConfirmation(order, refundAmountInCents, reason);
+  sendRawEmailDirect = (data: CustomTransactionalEmailJobData) => this.sendRawEmail(data);
 }
 
 export const emailService = new EmailService();

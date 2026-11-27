@@ -1,4 +1,4 @@
-import { Order } from '../models/order.model.js';
+import { Order } from '../types/order.types.js';
 import { formatCurrency, formatDate } from '../utils/formatters.js';
 import { env } from '../config/env.js';
 

@@ -109,20 +109,30 @@ export class MongoAddressRepository implements IAddressRepository {
     if (!isDatabaseConnected()) {
       return this.fallbackRepo.findByUserId(userId);
     }
-    const docs = await AddressModel.find({ userId })
-      .sort({ isDefault: -1, createdAt: -1 })
-      .lean();
-    return docs as unknown as IAddress[];
+    try {
+      const docs = await AddressModel.find({ userId })
+        .sort({ isDefault: -1, createdAt: -1 })
+        .lean();
+      return docs as unknown as IAddress[];
+    } catch (err) {
+      logger.error({ err, userId }, 'Failed to query addresses from MongoDB Compass, using fallback');
+      return this.fallbackRepo.findByUserId(userId);
+    }
   }
 
   async findById(id: string, userId?: string): Promise<IAddress | null> {
     if (!isDatabaseConnected()) {
       return this.fallbackRepo.findById(id, userId);
     }
-    const query: Record<string, unknown> = { id };
-    if (userId) query.userId = userId;
-    const doc = await AddressModel.findOne(query).lean();
-    return doc ? (doc as unknown as IAddress) : null;
+    try {
+      const query: Record<string, unknown> = { id };
+      if (userId) query.userId = userId;
+      const doc = await AddressModel.findOne(query).lean();
+      return doc ? (doc as unknown as IAddress) : null;
+    } catch (err) {
+      logger.error({ err, id, userId }, 'Failed to query address by ID from MongoDB Compass');
+      return this.fallbackRepo.findById(id, userId);
+    }
   }
 
   async create(data: Omit<IAddress, 'id' | 'createdAt' | 'updatedAt'> & { id?: string }): Promise<IAddress> {
@@ -130,42 +140,47 @@ export class MongoAddressRepository implements IAddressRepository {
       return this.fallbackRepo.create(data);
     }
 
-    const id = data.id || `addr_${uuidv4().replace(/-/g, '').slice(0, 16)}`;
+    try {
+      const id = data.id || `addr_${uuidv4().replace(/-/g, '').slice(0, 16)}`;
 
-    // If new address is default, clear existing default addresses for this user
-    if (data.isDefault) {
-      await AddressModel.updateMany({ userId: data.userId }, { isDefault: false });
+      // If new address is default, clear existing default addresses for this user
+      if (data.isDefault) {
+        await AddressModel.updateMany({ userId: data.userId }, { isDefault: false });
+      }
+
+      // Check if user has corresponding user document
+      const userDoc = await UserModel.findOne({ id: data.userId });
+
+      const doc = await AddressModel.create({
+        id,
+        userId: data.userId,
+        user: userDoc?._id,
+        fullName: data.fullName,
+        phone: data.phone,
+        line1: data.line1,
+        line2: data.line2,
+        city: data.city,
+        state: data.state,
+        postalCode: data.postalCode,
+        country: data.country || 'United States',
+        label: data.label || 'Home',
+        isDefault: !!data.isDefault,
+      });
+
+      // Reference in User document
+      if (userDoc) {
+        await UserModel.updateOne(
+          { id: data.userId },
+          { $addToSet: { addresses: doc._id } }
+        );
+      }
+
+      logger.info({ addressId: id, userId: data.userId }, '📍 Saved new address in MongoDB Compass');
+      return doc.toJSON() as unknown as IAddress;
+    } catch (err) {
+      logger.error({ err, userId: data.userId }, 'Failed to persist address in MongoDB Compass, falling back to memory');
+      return this.fallbackRepo.create(data);
     }
-
-    // Check if user has corresponding user document
-    const userDoc = await UserModel.findOne({ id: data.userId });
-
-    const doc = await AddressModel.create({
-      id,
-      userId: data.userId,
-      user: userDoc?._id,
-      fullName: data.fullName,
-      phone: data.phone,
-      line1: data.line1,
-      line2: data.line2,
-      city: data.city,
-      state: data.state,
-      postalCode: data.postalCode,
-      country: data.country || 'United States',
-      label: data.label || 'Home',
-      isDefault: !!data.isDefault,
-    });
-
-    // Reference in User document
-    if (userDoc) {
-      await UserModel.updateOne(
-        { id: data.userId },
-        { $addToSet: { addresses: doc._id } }
-      );
-    }
-
-    logger.info({ addressId: id, userId: data.userId }, '📍 Saved new address in MongoDB Compass');
-    return doc.toJSON() as unknown as IAddress;
   }
 
   async update(id: string, userId: string, data: UpdateAddressInput): Promise<IAddress | null> {
@@ -173,17 +188,22 @@ export class MongoAddressRepository implements IAddressRepository {
       return this.fallbackRepo.update(id, userId, data);
     }
 
-    if (data.isDefault) {
-      await AddressModel.updateMany({ userId, id: { $ne: id } }, { isDefault: false });
+    try {
+      if (data.isDefault) {
+        await AddressModel.updateMany({ userId, id: { $ne: id } }, { isDefault: false });
+      }
+
+      const doc = await AddressModel.findOneAndUpdate(
+        { id, userId },
+        { $set: data },
+        { new: true }
+      ).lean();
+
+      return doc ? (doc as unknown as IAddress) : null;
+    } catch (err) {
+      logger.error({ err, id, userId }, 'Failed to update address in MongoDB Compass');
+      return this.fallbackRepo.update(id, userId, data);
     }
-
-    const doc = await AddressModel.findOneAndUpdate(
-      { id, userId },
-      { $set: data },
-      { new: true }
-    ).lean();
-
-    return doc ? (doc as unknown as IAddress) : null;
   }
 
   async delete(id: string, userId: string): Promise<boolean> {
@@ -191,16 +211,21 @@ export class MongoAddressRepository implements IAddressRepository {
       return this.fallbackRepo.delete(id, userId);
     }
 
-    const doc = await AddressModel.findOneAndDelete({ id, userId });
-    if (!doc) return false;
+    try {
+      const doc = await AddressModel.findOneAndDelete({ id, userId });
+      if (!doc) return false;
 
-    // Remove reference from User document
-    await UserModel.updateOne(
-      { id: userId },
-      { $pull: { addresses: doc._id } }
-    );
+      // Remove reference from User document
+      await UserModel.updateOne(
+        { id: userId },
+        { $pull: { addresses: doc._id } }
+      );
 
-    return true;
+      return true;
+    } catch (err) {
+      logger.error({ err, id, userId }, 'Failed to delete address in MongoDB Compass');
+      return this.fallbackRepo.delete(id, userId);
+    }
   }
 
   async setDefault(id: string, userId: string): Promise<IAddress | null> {

@@ -88,3 +88,20 @@ export function emitPaymentSuccess(payload: {
   io.to(`order:${payload.orderId}`).emit('payment:confirmed', payload);
   logger.info({ orderId: payload.orderId, amount: payload.amount }, '📢 [WebSocket Broadcast] payment:success');
 }
+
+/**
+ * Broadcast when an item's inventory/stock is updated (deducted or restored)
+ */
+export function emitStockUpdated(payload: {
+  productId: string;
+  stockCount: number;
+  inStock: boolean;
+  delta?: number;
+}): void {
+  if (!io) return;
+  io.emit('stock:updated', payload);
+  logger.info(
+    { productId: payload.productId, stockCount: payload.stockCount, inStock: payload.inStock },
+    '📢 [WebSocket Broadcast] stock:updated'
+  );
+}

@@ -1,5 +1,6 @@
 import { v4 as uuidv4 } from 'uuid';
-import { IUser, IUserRepository } from '../types/index.js';
+import type { ClientSession } from 'mongoose';
+import { IUser, IUserRepository, IUserFilter } from '../types/index.js';
 import { UserModel } from '../models/user.schema.js';
 import { isDatabaseConnected } from '../config/database.js';
 import { logger } from '../config/logger.js';
@@ -23,6 +24,38 @@ export class InMemoryUserRepository implements IUserRepository {
     return user ? { ...user } : null;
   }
 
+  async findByStripeCustomerId(stripeCustomerId: string): Promise<IUser | null> {
+    for (const user of this.users.values()) {
+      if (user.stripeCustomerId === stripeCustomerId) {
+        return { ...user };
+      }
+    }
+    return null;
+  }
+
+  async listAll(limit: number = 100, skip: number = 0, filter?: IUserFilter): Promise<IUser[]> {
+    let list = Array.from(this.users.values());
+    if (filter?.role && filter.role !== 'all') {
+      list = list.filter((u) => u.role === filter.role);
+    }
+    if (filter?.search) {
+      const q = filter.search.toLowerCase();
+      list = list.filter(
+        (u) =>
+          u.name.toLowerCase().includes(q) ||
+          u.email.toLowerCase().includes(q) ||
+          (u.companyName && u.companyName.toLowerCase().includes(q)) ||
+          u.id.toLowerCase().includes(q)
+      );
+    }
+    return list.slice(skip, skip + limit).map((u) => ({ ...u }));
+  }
+
+  async count(filter?: IUserFilter): Promise<number> {
+    const list = await this.listAll(10000, 0, filter);
+    return list.length;
+  }
+
   async create(userData: Omit<IUser, 'id' | 'createdAt' | 'updatedAt'> & { id?: string }): Promise<IUser> {
     const now = new Date();
     const newUser: IUser = {
@@ -34,6 +67,7 @@ export class InMemoryUserRepository implements IUserRepository {
       companyName: userData.companyName,
       phone: userData.phone,
       avatarUrl: userData.avatarUrl,
+      stripeCustomerId: userData.stripeCustomerId,
       createdAt: now,
       updatedAt: now,
     };
@@ -41,7 +75,7 @@ export class InMemoryUserRepository implements IUserRepository {
     return { ...newUser };
   }
 
-  async update(id: string, data: Partial<IUser>): Promise<IUser | null> {
+  async update(id: string, data: Partial<IUser>, session?: ClientSession): Promise<IUser | null> {
     const user = this.users.get(id);
     if (!user) return null;
     const updated: IUser = {
@@ -106,6 +140,45 @@ export class MongoUserRepository implements IUserRepository {
     return doc ? (doc as unknown as IUser) : null;
   }
 
+  async findByStripeCustomerId(stripeCustomerId: string): Promise<IUser | null> {
+    if (!isDatabaseConnected()) {
+      return this.fallbackRepo.findByStripeCustomerId(stripeCustomerId);
+    }
+    const doc = await UserModel.findOne({ stripeCustomerId }).lean();
+    return doc ? (doc as unknown as IUser) : null;
+  }
+
+  async listAll(limit: number = 100, skip: number = 0, filter?: IUserFilter): Promise<IUser[]> {
+    if (!isDatabaseConnected()) {
+      return this.fallbackRepo.listAll(limit, skip, filter);
+    }
+    const query: Record<string, unknown> = {};
+    if (filter?.role && filter.role !== 'all') {
+      query.role = filter.role;
+    }
+    if (filter?.search) {
+      const regex = new RegExp(filter.search, 'i');
+      query.$or = [{ name: regex }, { email: regex }, { companyName: regex }, { id: regex }];
+    }
+    const docs = await UserModel.find(query).sort({ createdAt: -1 }).skip(skip).limit(limit).lean();
+    return docs as unknown as IUser[];
+  }
+
+  async count(filter?: IUserFilter): Promise<number> {
+    if (!isDatabaseConnected()) {
+      return this.fallbackRepo.count(filter);
+    }
+    const query: Record<string, unknown> = {};
+    if (filter?.role && filter.role !== 'all') {
+      query.role = filter.role;
+    }
+    if (filter?.search) {
+      const regex = new RegExp(filter.search, 'i');
+      query.$or = [{ name: regex }, { email: regex }, { companyName: regex }, { id: regex }];
+    }
+    return UserModel.countDocuments(query);
+  }
+
   async create(userData: Omit<IUser, 'id' | 'createdAt' | 'updatedAt'> & { id?: string }): Promise<IUser> {
     if (!isDatabaseConnected()) {
       return this.fallbackRepo.create(userData);
@@ -121,20 +194,21 @@ export class MongoUserRepository implements IUserRepository {
       companyName: userData.companyName,
       phone: userData.phone,
       avatarUrl: userData.avatarUrl,
+      stripeCustomerId: userData.stripeCustomerId,
       createdAt: now,
       updatedAt: now,
     });
     return doc.toJSON() as unknown as IUser;
   }
 
-  async update(id: string, data: Partial<IUser>): Promise<IUser | null> {
+  async update(id: string, data: Partial<IUser>, session?: ClientSession): Promise<IUser | null> {
     if (!isDatabaseConnected()) {
-      return this.fallbackRepo.update(id, data);
+      return this.fallbackRepo.update(id, data, session);
     }
     const doc = await UserModel.findOneAndUpdate(
       { id },
       { $set: { ...data, updatedAt: new Date() } },
-      { new: true }
+      { new: true, ...(session ? { session } : {}) }
     ).lean();
     return doc ? (doc as unknown as IUser) : null;
   }
