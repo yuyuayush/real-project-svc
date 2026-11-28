@@ -249,7 +249,7 @@ export class ReservationService {
     options?: { paymentIntentId?: string; session?: ClientSession }
   ): Promise<CommitReservationResult> {
     const session = options?.session;
-    const reservation = await reservationRepository.findByOrderId(orderId, session);
+    let reservation = await reservationRepository.findByOrderId(orderId, session);
 
     if (!reservation) {
       logger.info({ orderId }, 'ℹ️ No active reservation found for order commit (Legacy/direct order)');
@@ -316,6 +316,16 @@ export class ReservationService {
         await reservationExpirationProducer.cancelScheduledExpiration(reservation.id).catch(() => {});
         logger.info({ orderId }, '✅ Inventory reservation committed to SALE');
         return { success: true, reservation };
+      } else {
+        // Race condition: another worker / webhook or expiration worker ran concurrently
+        const fresh = await reservationRepository.findByOrderId(orderId, session);
+        if (fresh?.status === InventoryReservationStatus.COMMITTED) {
+          logger.info({ orderId }, 'ℹ️ Reservation was concurrently COMMITTED by another process (Idempotent success)');
+          return { success: true, alreadyCommitted: true, reservation: fresh };
+        }
+        if (fresh) {
+          reservation = fresh;
+        }
       }
     }
 
@@ -488,9 +498,37 @@ export class ReservationService {
         { orderId: reservation.orderId, reservationId: reservation.id, reason },
         '🔓 Reservation EXPIRED and inventory released'
       );
+      return { success: true, reservation };
     }
 
-    return { success: true, reservation };
+    // Atomic concurrency protection: if transition returned false, another concurrent worker or payment confirmation won the race
+    const fresh =
+      (await reservationRepository.findByReservationId(orderOrReservationId, session)) ||
+      (await reservationRepository.findByOrderId(orderOrReservationId, session));
+
+    if (fresh?.status === InventoryReservationStatus.COMMITTED) {
+      logger.info(
+        { orderId: reservation.orderId },
+        'ℹ️ Concurrent race: Reservation was committed by payment confirmation, skipping expiration release'
+      );
+      return {
+        success: false,
+        alreadyCommitted: true,
+        reason: 'Reservation was committed concurrently by payment confirmation',
+        reservation: fresh,
+      };
+    }
+
+    logger.info(
+      { orderId: reservation.orderId, currentStatus: fresh?.status },
+      'ℹ️ Concurrent race: Reservation was already transitioned by another worker (Duplicate release prevented)'
+    );
+    return {
+      success: true,
+      alreadyReleased: true,
+      reason: 'Reservation was transitioned concurrently by another worker',
+      reservation: fresh || reservation,
+    };
   }
 
   /**
@@ -583,9 +621,35 @@ export class ReservationService {
       }
 
       logger.info({ orderId, reason }, '🔓 Reservation CANCELLED and inventory released');
+      return { success: true, reservation };
     }
 
-    return { success: true, reservation };
+    // Atomic concurrency protection: if transition returned false, another process transitioned it
+    const fresh = await reservationRepository.findByOrderId(orderId, session);
+
+    if (fresh?.status === InventoryReservationStatus.COMMITTED) {
+      logger.info(
+        { orderId },
+        'ℹ️ Concurrent race: Reservation was committed by payment confirmation, skipping cancellation release'
+      );
+      return {
+        success: false,
+        alreadyCommitted: true,
+        reason: 'Committed reservation cannot be cancelled',
+        reservation: fresh,
+      };
+    }
+
+    logger.info(
+      { orderId, currentStatus: fresh?.status },
+      'ℹ️ Concurrent race: Reservation was already transitioned by another worker (Duplicate release prevented)'
+    );
+    return {
+      success: true,
+      alreadyReleased: true,
+      reason: 'Reservation was transitioned concurrently by another worker',
+      reservation: fresh || reservation,
+    };
   }
 
   /**

@@ -11,6 +11,9 @@ import {
   assertValidPaymentStatusTransition,
   normalizeOrderStatus,
   normalizePaymentStatus,
+  getValidPredecessorOrderStatuses,
+  getValidPredecessorPaymentStatuses,
+  InvalidStateTransitionError,
 } from '../constants/index.js';
 import { logger } from '../config/logger.js';
 import { isDatabaseConnected } from '../config/database.js';
@@ -546,6 +549,14 @@ export class MongoOrderRepository implements IOrderRepository {
       const existing = this.fallbackMap.get(id);
       if (!existing) return null;
 
+      // Idempotent duplicate: already in target status
+      if (
+        normalizeOrderStatus(existing.status) === normalizeOrderStatus(status) &&
+        (!targetPaymentStatus || normalizePaymentStatus(existing.paymentStatus || existing.payment?.paymentStatus) === targetPaymentStatus)
+      ) {
+        return existing;
+      }
+
       // Validate Order & Payment state transitions
       assertValidOrderStatusTransition(existing.status, status, id);
       if (targetPaymentStatus) {
@@ -567,18 +578,21 @@ export class MongoOrderRepository implements IOrderRepository {
       return existing;
     }
 
-    // Database mode: Verify state transition against current record
-    const existing = await OrderModel.findOne({ id })
-      .select('status paymentStatus payment')
-      .session(session || null)
-      .lean();
+    // Database mode: Atomic conditional Compare-And-Swap (CAS) state update
+    // Only matches if current status is an allowed predecessor for target status.
+    const allowedOrderPredecessors = getValidPredecessorOrderStatuses(status);
+    const query: Record<string, unknown> = {
+      id,
+      status: { $in: allowedOrderPredecessors },
+    };
 
-    if (existing) {
-      assertValidOrderStatusTransition((existing as any).status, status, id);
-      if (targetPaymentStatus) {
-        const currPay = (existing as any).paymentStatus || (existing as any).payment?.paymentStatus;
-        assertValidPaymentStatusTransition(currPay, targetPaymentStatus, id);
-      }
+    if (targetPaymentStatus) {
+      const allowedPaymentPredecessors = getValidPredecessorPaymentStatuses(targetPaymentStatus);
+      query.$or = [
+        { paymentStatus: { $in: allowedPaymentPredecessors } },
+        { paymentStatus: { $exists: false } },
+        { paymentStatus: null },
+      ];
     }
 
     const updateData: Record<string, unknown> = {
@@ -613,12 +627,44 @@ export class MongoOrderRepository implements IOrderRepository {
 
     const options = { new: true, lean: true, ...(session ? { session } : {}) };
     const updated = await OrderModel.findOneAndUpdate(
-      { id },
+      query,
       { $set: updateData },
       options
     );
 
-    return updated ? (updated as unknown as Order) : null;
+    if (updated) {
+      return updated as unknown as Order;
+    }
+
+    // If update returned null, find existing record to diagnose whether:
+    // 1. Order doesn't exist.
+    // 2. Order already in target status (idempotent duplicate event -> safe success).
+    // 3. Order is in an incompatible state (race lost / invalid transition -> throw domain error).
+    const current = await OrderModel.findOne({ id })
+      .session(session || null)
+      .lean();
+
+    if (!current) {
+      return null;
+    }
+
+    const currentOrderStatus = normalizeOrderStatus((current as any).status);
+    const targetOrderStatus = normalizeOrderStatus(status);
+
+    if (currentOrderStatus === targetOrderStatus) {
+      logger.info(
+        { orderId: id, currentStatus: currentOrderStatus, targetStatus: targetOrderStatus },
+        'ℹ️ Order is already in target status (Idempotent atomic update)'
+      );
+      return current as unknown as Order;
+    }
+
+    // Transition rejected by database concurrency condition
+    logger.warn(
+      { orderId: id, currentStatus: (current as any).status, attemptedStatus: status },
+      '⚠️ Atomic status transition condition failed: invalid state transition'
+    );
+    throw new InvalidStateTransitionError('Order', String((current as any).status), String(status), id);
   }
 
   async updateCustomer(id: string, customer: Order['customer'], session?: ClientSession): Promise<Order | null> {

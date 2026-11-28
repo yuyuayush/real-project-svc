@@ -1,6 +1,7 @@
 import Stripe from 'stripe';
 import { logger } from '../config/logger.js';
 import { orderService, withDatabaseTransaction } from './order.service.js';
+import { subscriptionBillingService } from './subscription-billing.service.js';
 import { WebhookEventModel } from '../models/webhook-event.schema.js';
 
 export class WebhookService {
@@ -49,9 +50,16 @@ export class WebhookService {
         case 'checkout.session.completed':
         case 'checkout.session.async_payment_succeeded': {
           const stripeSession = event.data.object as Stripe.Checkout.Session;
-          logger.info({ sessionId: stripeSession.id, paymentStatus: stripeSession.payment_status }, '💳 Checkout session completed');
+          logger.info({ sessionId: stripeSession.id, paymentStatus: stripeSession.payment_status, mode: stripeSession.mode }, '💳 Checkout session completed');
 
-          if (stripeSession.payment_status === 'paid' || stripeSession.payment_status === 'no_payment_required') {
+          const isSubscription =
+            stripeSession.mode === 'subscription' ||
+            Boolean(stripeSession.subscription) ||
+            stripeSession.metadata?.isSubscription === 'true';
+
+          if (isSubscription) {
+            await subscriptionBillingService.handleCheckoutSessionCompleted(stripeSession, session);
+          } else if (stripeSession.payment_status === 'paid' || stripeSession.payment_status === 'no_payment_required') {
             const orderId = (stripeSession.metadata?.orderId || stripeSession.client_reference_id) as string | undefined;
             const stripeCustomerId = typeof stripeSession.customer === 'string' ? stripeSession.customer : stripeSession.customer?.id;
             const paymentIntentId =
@@ -232,12 +240,88 @@ export class WebhookService {
 
         case 'checkout.session.expired': {
           const stripeSession = event.data.object as Stripe.Checkout.Session;
-          const orderId = (stripeSession.metadata?.orderId || stripeSession.client_reference_id) as string | undefined;
-          if (orderId) {
-            await orderService.handlePaymentCancel(orderId, 'Checkout session expired in Stripe', session);
+          const isSubscription =
+            stripeSession.mode === 'subscription' ||
+            Boolean(stripeSession.subscription) ||
+            stripeSession.metadata?.isSubscription === 'true';
+
+          if (isSubscription) {
+            await subscriptionBillingService.handleCheckoutSessionExpired(stripeSession, session);
+          } else {
+            const orderId = (stripeSession.metadata?.orderId || stripeSession.client_reference_id) as string | undefined;
+            if (orderId) {
+              await orderService.handlePaymentCancel(orderId, 'Checkout session expired in Stripe', session);
+            }
           }
           break;
         }
+
+        // ====================================================================
+        // SUBSCRIPTION LIFECYCLE EVENTS
+        // ====================================================================
+        case 'customer.subscription.created': {
+          const subscription = event.data.object as Stripe.Subscription;
+          await subscriptionBillingService.handleSubscriptionCreated(subscription, session);
+          break;
+        }
+
+        case 'customer.subscription.updated': {
+          const subscription = event.data.object as Stripe.Subscription;
+          await subscriptionBillingService.handleSubscriptionUpdated(subscription, session);
+          break;
+        }
+
+        case 'customer.subscription.deleted': {
+          const subscription = event.data.object as Stripe.Subscription;
+          await subscriptionBillingService.handleSubscriptionDeleted(subscription, session);
+          break;
+        }
+
+        case 'customer.subscription.paused': {
+          const subscription = event.data.object as Stripe.Subscription;
+          await subscriptionBillingService.handleSubscriptionPaused(subscription, session);
+          break;
+        }
+
+        case 'customer.subscription.resumed': {
+          const subscription = event.data.object as Stripe.Subscription;
+          await subscriptionBillingService.handleSubscriptionResumed(subscription, session);
+          break;
+        }
+
+        case 'customer.subscription.trial_will_end': {
+          const subscription = event.data.object as Stripe.Subscription;
+          await subscriptionBillingService.handleSubscriptionTrialWillEnd(subscription, session);
+          break;
+        }
+
+        // ====================================================================
+        // INVOICE LIFECYCLE EVENTS
+        // ====================================================================
+        case 'invoice.paid': {
+          const invoice = event.data.object as Stripe.Invoice;
+          await subscriptionBillingService.handleInvoicePaid(invoice, session);
+          break;
+        }
+
+        case 'invoice.payment_failed': {
+          const invoice = event.data.object as Stripe.Invoice;
+          await subscriptionBillingService.handleInvoicePaymentFailed(invoice, session);
+          break;
+        }
+
+        case 'invoice.payment_action_required': {
+          const invoice = event.data.object as Stripe.Invoice;
+          await subscriptionBillingService.handleInvoicePaymentActionRequired(invoice, session);
+          break;
+        }
+
+        case 'invoice.finalized': {
+          const invoice = event.data.object as Stripe.Invoice;
+          await subscriptionBillingService.handleInvoiceFinalized(invoice, session);
+          break;
+        }
+
         case 'refund.created':
         case 'refund.updated': {
           const refund = event.data.object as Stripe.Refund;
@@ -289,6 +373,16 @@ export class WebhookService {
         default:
           logger.info({ eventType: event.type }, 'Unhandled Stripe event type ignored');
           return { handled: false, eventType: event.type };
+      }
+
+      // Record audit in BillingWebhookEventModel for subscription & billing events
+      if (
+        event.type.startsWith('customer.subscription.') ||
+        event.type.startsWith('invoice.') ||
+        event.type.startsWith('subscription_schedule.') ||
+        (event.type.startsWith('checkout.session.') && ((event.data.object as any)?.mode === 'subscription' || Boolean((event.data.object as any)?.subscription)))
+      ) {
+        await subscriptionBillingService.recordBillingWebhookAudit(event, session);
       }
 
       return { handled: true, eventType: event.type };

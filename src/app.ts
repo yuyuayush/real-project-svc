@@ -28,6 +28,7 @@ export function createApp(): Express {
   // 2. CRITICAL: Mount Webhooks BEFORE express.json()
   // Stripe signature verification requires exact raw binary payload
   app.use('/api/v1/webhooks', webhookRoutes);
+  app.use('/api/webhooks', webhookRoutes);
 
   // 3. Body Parsers for standard REST APIs
   app.use(express.json({ limit: '10mb' }));
@@ -52,8 +53,9 @@ export function createApp(): Express {
     });
   });
 
-  // 6. Mount Core REST API
+  // 6. Mount Core REST API (supporting both /api/v1 and /api for backward & frontend client compatibility)
   app.use('/api/v1', apiRouter);
+  app.use('/api', apiRouter);
 
   // 7. Catch Unmatched Routes (404 Not Found)
   app.use(notFoundHandler);

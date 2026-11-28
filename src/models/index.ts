@@ -44,6 +44,54 @@ import { WebhookEventModel } from './webhook-event.schema.js';
 import { CheckoutReservationModel, CheckoutReservationSchema } from './checkout-reservation.schema.js';
 import { RefundModel, RefundSchema, type IRefundDocument } from './refund.schema.js';
 
+// 3. SaaS Subscription & Billing Domain Models
+import {
+  SubscriptionPlanModel,
+  SubscriptionPlanSchema,
+  type ISubscriptionPlanDocument,
+} from './subscription-plan.schema.js';
+import {
+  SubscriptionPriceModel,
+  SubscriptionPriceSchema,
+  type ISubscriptionPriceDocument,
+} from './subscription-price.schema.js';
+import {
+  BillingCustomerModel,
+  BillingCustomerSchema,
+  type IBillingCustomerDocument,
+} from './billing-customer.schema.js';
+import {
+  SubscriptionModel,
+  SubscriptionSchema,
+  type ISubscriptionDocument,
+} from './subscription.schema.js';
+import {
+  SubscriptionInvoiceModel,
+  SubscriptionInvoiceSchema,
+  type ISubscriptionInvoiceDocument,
+} from './subscription-invoice.schema.js';
+import {
+  SubscriptionPaymentModel,
+  SubscriptionPaymentSchema,
+  type ISubscriptionPaymentDocument,
+} from './subscription-payment.schema.js';
+import {
+  BillingWebhookEventModel,
+  BillingWebhookEventSchema,
+  type IBillingWebhookEventDocument,
+} from './billing-webhook-event.schema.js';
+import {
+  SubscriptionChangeModel,
+  SubscriptionChangeSchema,
+  type ISubscriptionChangeDocument,
+} from './subscription-change.schema.js';
+import {
+  SubscriptionCheckoutAttemptModel,
+  SubscriptionCheckoutAttemptSchema,
+  type ISubscriptionCheckoutAttemptDocument,
+  type ISubscriptionCheckoutAttempt,
+} from './subscription-checkout-attempt.schema.js';
+
 // Export all models
 export {
   CategoryModel,
@@ -76,6 +124,25 @@ export {
   CheckoutReservationSchema,
   RefundModel,
   RefundSchema,
+  // Subscription Models
+  SubscriptionPlanModel,
+  SubscriptionPlanSchema,
+  SubscriptionPriceModel,
+  SubscriptionPriceSchema,
+  BillingCustomerModel,
+  BillingCustomerSchema,
+  SubscriptionModel,
+  SubscriptionSchema,
+  SubscriptionInvoiceModel,
+  SubscriptionInvoiceSchema,
+  SubscriptionPaymentModel,
+  SubscriptionPaymentSchema,
+  BillingWebhookEventModel,
+  BillingWebhookEventSchema,
+  SubscriptionChangeModel,
+  SubscriptionChangeSchema,
+  SubscriptionCheckoutAttemptModel,
+  SubscriptionCheckoutAttemptSchema,
 };
 
 // Export document types
@@ -87,6 +154,16 @@ export type {
   IInventoryReservationDocument,
   IInventoryMovementDocument,
   IRefundDocument,
+  ISubscriptionPlanDocument,
+  ISubscriptionPriceDocument,
+  IBillingCustomerDocument,
+  ISubscriptionDocument,
+  ISubscriptionInvoiceDocument,
+  ISubscriptionPaymentDocument,
+  IBillingWebhookEventDocument,
+  ISubscriptionChangeDocument,
+  ISubscriptionCheckoutAttemptDocument,
+  ISubscriptionCheckoutAttempt,
 };
 
 /**

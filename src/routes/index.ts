@@ -15,6 +15,7 @@ import inventoryRoutes from './inventory.routes.js';
 import { reservationRoutes } from '../modules/reservations/index.js';
 import refundRoutes from './refund.routes.js';
 import adminDlqRoutes from './admin-dlq.routes.js';
+import subscriptionPlanRoutes from './subscription-plan.routes.js';
 
 const apiRouter = Router();
 
@@ -35,5 +36,7 @@ apiRouter.use('/test', testRoutes);
 apiRouter.use('/refunds', refundRoutes);
 apiRouter.use('/admin/refunds', refundRoutes);
 apiRouter.use('/admin/dlq', adminDlqRoutes);
+apiRouter.use('/subscription-plans', subscriptionPlanRoutes);
+apiRouter.use('/admin/subscription-plans', subscriptionPlanRoutes);
 
 export default apiRouter;

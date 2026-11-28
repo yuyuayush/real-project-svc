@@ -10,9 +10,15 @@ import {
   ListRefundsQuery,
 } from '../types/refund.types.js';
 import { logger } from '../config/logger.js';
+import { isDatabaseConnected } from '../config/database.js';
 
 export class RefundRepository {
+  private fallbackMap = new Map<string, any>();
+
   async findById(id: string): Promise<IRefundDocument | null> {
+    if (!isDatabaseConnected()) {
+      return this.fallbackMap.get(id) || null;
+    }
     return RefundModel.findOne({ id }).exec();
   }
 
@@ -90,10 +96,22 @@ export class RefundRepository {
   }
 
   async findByIdempotencyKey(idempotencyKey: string): Promise<IRefundDocument | null> {
+    if (!isDatabaseConnected()) {
+      for (const doc of this.fallbackMap.values()) {
+        if (doc.idempotencyKey === idempotencyKey) return doc;
+      }
+      return null;
+    }
     return RefundModel.findOne({ idempotencyKey }).exec();
   }
 
   async findByStripeRefundId(stripeRefundId: string): Promise<IRefundDocument | null> {
+    if (!isDatabaseConnected()) {
+      for (const doc of this.fallbackMap.values()) {
+        if (doc.stripeRefundId === stripeRefundId) return doc;
+      }
+      return null;
+    }
     return RefundModel.findOne({ stripeRefundId }).exec();
   }
 
@@ -109,6 +127,36 @@ export class RefundRepository {
 
     const refundId = input.id || `ref_${uuidv4().replace(/-/g, '').slice(0, 16)}`;
     const refundNumber = input.refundNumber || `RFD-${new Date().getFullYear()}-${Date.now().toString().slice(-6)}`;
+
+    if (!isDatabaseConnected()) {
+      const doc: any = {
+        id: refundId,
+        refundId,
+        refundNumber,
+        orderId: input.orderId,
+        orderNumber: input.orderNumber,
+        userId: input.userId,
+        customerEmail: input.customerEmail,
+        paymentIntentId: input.paymentIntentId,
+        stripeChargeId: input.stripeChargeId,
+        amount: input.amount,
+        currency: (input.currency || 'USD').toUpperCase(),
+        reason: input.reason,
+        status: RefundRecordStatus.PENDING,
+        idempotencyKey: input.idempotencyKey,
+        jobId: input.jobId,
+        attemptCount: 0,
+        metadata: input.metadata || {},
+        leaseExpiresAt: null,
+        claimedAt: null,
+        processedAt: null,
+        requestedAt: new Date(),
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      };
+      this.fallbackMap.set(refundId, doc);
+      return { refund: doc, created: true };
+    }
 
     try {
       const created = await RefundModel.create({
@@ -159,6 +207,27 @@ export class RefundRepository {
     const leaseExpiresAt = new Date(now.getTime() + leaseDurationMs);
     const staleCutoff = new Date(now.getTime() - leaseDurationMs);
 
+    if (!isDatabaseConnected()) {
+      const doc = this.fallbackMap.get(id);
+      if (!doc) return null;
+      const isEligible =
+        doc.status === RefundRecordStatus.PENDING ||
+        doc.status === RefundRecordStatus.FAILED ||
+        (doc.status === RefundRecordStatus.PROCESSING &&
+          ((doc.leaseExpiresAt && doc.leaseExpiresAt < now) ||
+            (doc.processedAt && doc.processedAt < staleCutoff) ||
+            (doc.claimedAt && doc.claimedAt < staleCutoff)));
+      if (!isEligible) return null;
+      doc.status = RefundRecordStatus.PROCESSING;
+      doc.processedAt = now;
+      doc.claimedAt = now;
+      doc.leaseExpiresAt = leaseExpiresAt;
+      doc.attemptCount = (doc.attemptCount || 0) + 1;
+      doc.updatedAt = now;
+      this.fallbackMap.set(id, doc);
+      return doc;
+    }
+
     return RefundModel.findOneAndUpdate(
       {
         id,
@@ -203,6 +272,24 @@ export class RefundRepository {
     const expected = Array.isArray(expectedStatuses) ? expectedStatuses : [expectedStatuses];
     const { $inc, ...setFields } = additionalUpdates || {};
 
+    if (!isDatabaseConnected()) {
+      const doc = this.fallbackMap.get(id);
+      if (!doc) return null;
+      if (!expected.includes(doc.status)) return null;
+      doc.status = newStatus;
+      doc.updatedAt = new Date();
+      if (additionalUpdates) {
+        Object.assign(doc, setFields);
+        if ($inc) {
+          for (const [k, v] of Object.entries($inc)) {
+            doc[k] = (doc[k] || 0) + (v as number);
+          }
+        }
+      }
+      this.fallbackMap.set(id, doc);
+      return doc;
+    }
+
     const updateDoc: Record<string, any> = {
       $set: {
         status: newStatus,
@@ -240,6 +327,16 @@ export class RefundRepository {
    * @deprecated Use atomic `transitionStatus` or `markFailed` instead. Kept for backwards compatibility.
    */
   async releaseClaim(id: string, _claimToken?: string): Promise<IRefundDocument | null> {
+    if (!isDatabaseConnected()) {
+      const doc = this.fallbackMap.get(id);
+      if (!doc) return null;
+      doc.status = RefundRecordStatus.PENDING;
+      doc.leaseExpiresAt = null;
+      doc.claimedAt = null;
+      doc.updatedAt = new Date();
+      this.fallbackMap.set(id, doc);
+      return doc;
+    }
     return this.transitionStatus(
       id,
       RefundRecordStatus.PROCESSING,

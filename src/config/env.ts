@@ -1,7 +1,17 @@
 import dotenv from 'dotenv';
+import path from 'path';
+import { fileURLToPath } from 'url';
 import { z } from 'zod';
 
+// Load .env relative to current working directory and relative to real-project-svc
 dotenv.config();
+try {
+  const currentDir = path.dirname(fileURLToPath(import.meta.url));
+  const envPath = path.resolve(currentDir, '../../.env');
+  dotenv.config({ path: envPath });
+} catch {
+  // Ignore in bundled environments
+}
 
 const envSchema = z.object({
   PORT: z.coerce.number().default(5000),
@@ -50,6 +60,10 @@ const envSchema = z.object({
   INVOICE_STORAGE_DIR: z.string().default('./storage/invoices'),
   INVOICE_PREFIX: z.string().default('INV'),
   CREDIT_NOTE_PREFIX: z.string().default('CRN'),
+
+  // Mux Video & Analytics
+  MUX_ENV_KEY: z.string().default('n5g1fmtpbd2qcpps16s77jbki'),
+  MUX_PLAYBACK_ID: z.string().default('DS00Spx1CV902MCtPfoK00GlZxecNxW02f'),
 });
 
 const parsedEnv = envSchema.safeParse(process.env);

@@ -18,8 +18,10 @@ import {
   classifyFailureCategory,
 } from '../infrastructure/queue/errors/dlq-error-sanitizer.js';
 import { logger } from '../config/logger.js';
+import { isDatabaseConnected } from '../config/database.js';
 
 export class DeadLetterJobRepository {
+  private fallbackMap = new Map<string, any>();
   /**
    * Idempotently record or update a job failure in the Dead Letter Queue collection.
    */
@@ -59,6 +61,53 @@ export class DeadLetterJobRepository {
       error: failureReason,
       category: failureCategory,
     };
+
+    if (!isDatabaseConnected()) {
+      let existing: any = null;
+      for (const d of this.fallbackMap.values()) {
+        if (d.queueName === input.queueName && d.jobId === input.jobId) {
+          existing = d;
+          break;
+        }
+      }
+
+      if (existing) {
+        existing.failureReason = failureReason;
+        existing.failureCategory = failureCategory;
+        existing.lastFailedAt = now;
+        existing.attemptsMade = attemptsMade;
+        existing.status = DeadLetterStatus.PENDING;
+        existing.retryHistory = [...(existing.retryHistory || []), retryItem];
+        existing.updatedAt = now;
+        this.fallbackMap.set(existing.id, existing);
+        return existing as IDeadLetterJobDocument;
+      }
+
+      const id = `dlq_${uuidv4().replace(/-/g, '').slice(0, 16)}`;
+      const doc: any = {
+        id,
+        jobId: input.jobId,
+        queueName: input.queueName,
+        jobType: input.jobType || 'UNKNOWN',
+        failureReason,
+        failureCategory,
+        entityType,
+        entityId,
+        attemptsMade,
+        maxAttempts,
+        status: DeadLetterStatus.PENDING,
+        claimToken: null,
+        claimedAt: null,
+        recoveryAttempts: 0,
+        retryHistory: [retryItem],
+        metadata: {},
+        auditTrail: [],
+        createdAt: now,
+        updatedAt: now,
+      };
+      this.fallbackMap.set(id, doc);
+      return doc as IDeadLetterJobDocument;
+    }
 
     const existing = await DeadLetterJobModel.findOne({
       queueName: input.queueName,
@@ -209,35 +258,71 @@ export class DeadLetterJobRepository {
   }
 
   async findById(id: string): Promise<IDeadLetterJobDocument | null> {
+    if (!isDatabaseConnected()) {
+      return this.fallbackMap.get(id) || null;
+    }
     return DeadLetterJobModel.findOne({ id }).exec();
   }
 
   async findByJobId(queueName: string, jobId: string): Promise<IDeadLetterJobDocument | null> {
+    if (!isDatabaseConnected()) {
+      for (const d of this.fallbackMap.values()) {
+        if (d.queueName === queueName && d.jobId === jobId) return d;
+      }
+      return null;
+    }
     return DeadLetterJobModel.findOne({ queueName, jobId }).exec();
   }
 
   /**
-   * Concurrency-safe atomic claim to prevent two admins or concurrent workers from processing simultaneously.
+   * Concurrency-safe atomic lease acquisition to prevent two admins or concurrent workers from processing simultaneously.
+   * Employs state-based CAS: status must be PENDING, MANUAL_REVIEW, or RECOVERY_FAILED, OR expired lease.
    */
-  async claimForRecovery(id: string, claimToken: string): Promise<IDeadLetterJobDocument | null> {
-    const claimExpiry = new Date(Date.now() - 5 * 60 * 1000); // 5 min claim timeout
+  async claimForRecovery(id: string, claimToken?: string): Promise<IDeadLetterJobDocument | null> {
+    const claimExpiry = new Date(Date.now() - 5 * 60 * 1000); // 5 min lease expiry for crashed processes
+
+    if (!isDatabaseConnected()) {
+      const doc = this.fallbackMap.get(id);
+      if (!doc) return null;
+      const now = new Date();
+      const isEligible =
+        [
+          DeadLetterStatus.PENDING,
+          DeadLetterStatus.MANUAL_REVIEW,
+          DeadLetterStatus.RECOVERY_FAILED,
+        ].includes(doc.status) ||
+        (doc.status === DeadLetterStatus.RETRYING && doc.claimedAt && doc.claimedAt < claimExpiry);
+      if (!isEligible) return null;
+      doc.status = DeadLetterStatus.RETRYING;
+      doc.claimToken = claimToken || null;
+      doc.claimedAt = now;
+      this.fallbackMap.set(id, doc);
+      return doc as IDeadLetterJobDocument;
+    }
 
     return DeadLetterJobModel.findOneAndUpdate(
       {
         id,
-        status: {
-          $in: [
-            DeadLetterStatus.PENDING,
-            DeadLetterStatus.MANUAL_REVIEW,
-            DeadLetterStatus.RECOVERY_FAILED,
-          ],
-        },
-        $or: [{ claimToken: null }, { claimedAt: { $lt: claimExpiry } }],
+        $or: [
+          {
+            status: {
+              $in: [
+                DeadLetterStatus.PENDING,
+                DeadLetterStatus.MANUAL_REVIEW,
+                DeadLetterStatus.RECOVERY_FAILED,
+              ],
+            },
+          },
+          {
+            status: DeadLetterStatus.RETRYING,
+            claimedAt: { $lt: claimExpiry },
+          },
+        ],
       },
       {
         $set: {
           status: DeadLetterStatus.RETRYING,
-          claimToken,
+          claimToken: claimToken || null,
           claimedAt: new Date(),
         },
       },
@@ -245,9 +330,23 @@ export class DeadLetterJobRepository {
     ).exec();
   }
 
-  async releaseClaim(id: string, claimToken: string, status?: DeadLetterStatus): Promise<void> {
+  async releaseClaim(id: string, claimToken?: string, status?: DeadLetterStatus): Promise<void> {
+    if (!isDatabaseConnected()) {
+      const doc = this.fallbackMap.get(id);
+      if (!doc) return;
+      doc.claimToken = null;
+      doc.claimedAt = null;
+      if (status) doc.status = status;
+      this.fallbackMap.set(id, doc);
+      return;
+    }
+
+    const filter: Record<string, unknown> = { id };
+    if (claimToken) {
+      filter.$or = [{ claimToken }, { claimToken: null }];
+    }
     await DeadLetterJobModel.updateOne(
-      { id, claimToken },
+      filter,
       {
         $set: {
           claimToken: null,
@@ -271,6 +370,24 @@ export class DeadLetterJobRepository {
     }
   ): Promise<IDeadLetterJobDocument | null> {
     const now = new Date();
+
+    if (!isDatabaseConnected()) {
+      const doc = this.fallbackMap.get(id);
+      if (!doc) return null;
+      doc.status = update.nextStatus;
+      doc.lastRecoveryAt = now;
+      doc.claimToken = null;
+      doc.lastRecoveryResult = {
+        success: update.success,
+        message: update.message,
+        recoveredAt: now,
+        action: update.action,
+      };
+      doc.recoveryCount = (doc.recoveryCount || 0) + 1;
+      this.fallbackMap.set(id, doc);
+      return doc as IDeadLetterJobDocument;
+    }
+
     return DeadLetterJobModel.findOneAndUpdate(
       { id },
       {

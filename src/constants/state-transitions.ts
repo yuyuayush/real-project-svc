@@ -165,7 +165,7 @@ export const PAYMENT_STATUS_TRANSITIONS: Record<PaymentStatus, readonly PaymentS
 /**
  * Normalizes any string representation or enum to a canonical OrderStatus.
  */
-export function normalizeOrderStatus(status: string | OrderStatus): OrderStatus {
+export function normalizeOrderStatus(status?: string | OrderStatus | null): OrderStatus {
   if (!status) return OrderStatus.PENDING;
   const upper = String(status).trim().toUpperCase();
   if (Object.values(OrderStatus).includes(upper as OrderStatus)) {
@@ -177,7 +177,7 @@ export function normalizeOrderStatus(status: string | OrderStatus): OrderStatus 
 /**
  * Normalizes any string representation or enum to a canonical PaymentStatus.
  */
-export function normalizePaymentStatus(status: string | PaymentStatus): PaymentStatus {
+export function normalizePaymentStatus(status?: string | PaymentStatus | null): PaymentStatus {
   if (!status) return PaymentStatus.PENDING;
   const upper = String(status).trim().toUpperCase();
   if (upper === 'UNPAID') return PaymentStatus.PENDING;
@@ -252,3 +252,34 @@ export function assertValidPaymentStatusTransition(
     throw new InvalidStateTransitionError('Payment', String(from), String(to), orderId);
   }
 }
+
+/**
+ * Returns all valid predecessor OrderStatuses that are allowed to transition into `targetStatus`.
+ * Used for building atomic MongoDB conditional queries: `{ status: { $in: getValidPredecessorOrderStatuses(target) } }`.
+ */
+export function getValidPredecessorOrderStatuses(targetStatus: OrderStatus | string): OrderStatus[] {
+  const normalizedTarget = normalizeOrderStatus(targetStatus);
+  const predecessors: OrderStatus[] = [];
+  for (const [fromStatus, allowedTransitions] of Object.entries(ORDER_STATUS_TRANSITIONS)) {
+    if ((allowedTransitions as readonly OrderStatus[]).includes(normalizedTarget)) {
+      predecessors.push(fromStatus as OrderStatus);
+    }
+  }
+  return predecessors;
+}
+
+/**
+ * Returns all valid predecessor PaymentStatuses that are allowed to transition into `targetStatus`.
+ * Used for building atomic MongoDB conditional queries: `{ paymentStatus: { $in: getValidPredecessorPaymentStatuses(target) } }`.
+ */
+export function getValidPredecessorPaymentStatuses(targetStatus: PaymentStatus | string): PaymentStatus[] {
+  const normalizedTarget = normalizePaymentStatus(targetStatus);
+  const predecessors: PaymentStatus[] = [];
+  for (const [fromStatus, allowedTransitions] of Object.entries(PAYMENT_STATUS_TRANSITIONS)) {
+    if ((allowedTransitions as readonly PaymentStatus[]).includes(normalizedTarget)) {
+      predecessors.push(fromStatus as PaymentStatus);
+    }
+  }
+  return predecessors;
+}
+

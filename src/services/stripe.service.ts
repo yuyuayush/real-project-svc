@@ -341,6 +341,167 @@ export class StripeService {
       paymentIntentId: pi.paymentIntentId,
     };
   }
+
+  // =========================================================================
+  // Stripe Product & Price Management (SaaS Subscription Catalog)
+  // =========================================================================
+
+  /**
+   * Create a recurring subscription product in Stripe.
+   */
+  async createProduct(params: {
+    name: string;
+    description?: string;
+    active?: boolean;
+    metadata?: Record<string, string>;
+  }): Promise<Stripe.Product> {
+    return this.stripe.products.create({
+      name: params.name,
+      description: params.description,
+      active: params.active !== false,
+      metadata: params.metadata,
+    });
+  }
+
+  /**
+   * Update an existing product in Stripe.
+   */
+  async updateProduct(
+    productId: string,
+    params: {
+      name?: string;
+      description?: string;
+      active?: boolean;
+      metadata?: Record<string, string>;
+    }
+  ): Promise<Stripe.Product> {
+    return this.stripe.products.update(productId, {
+      ...(params.name ? { name: params.name } : {}),
+      ...(params.description !== undefined ? { description: params.description } : {}),
+      ...(params.active !== undefined ? { active: params.active } : {}),
+      ...(params.metadata ? { metadata: params.metadata } : {}),
+    });
+  }
+
+  /**
+   * Retrieve a product from Stripe by ID.
+   */
+  async getProduct(productId: string): Promise<Stripe.Product> {
+    return this.stripe.products.retrieve(productId);
+  }
+
+  /**
+   * List products from Stripe.
+   */
+  async listProducts(params?: { active?: boolean; limit?: number }): Promise<Stripe.Product[]> {
+    const res = await this.stripe.products.list({
+      active: params?.active,
+      limit: params?.limit || 50,
+    });
+    return res.data;
+  }
+
+  /**
+   * Create a recurring price for a product in Stripe.
+   */
+  async createPrice(params: {
+    productId: string;
+    unitAmount: number;
+    currency: string;
+    recurring?: {
+      interval: 'day' | 'week' | 'month' | 'year';
+      interval_count?: number;
+    };
+    nickname?: string;
+    active?: boolean;
+    metadata?: Record<string, string>;
+  }): Promise<Stripe.Price> {
+    return this.stripe.prices.create({
+      product: params.productId,
+      unit_amount: Math.round(params.unitAmount),
+      currency: params.currency.toLowerCase(),
+      ...(params.recurring ? { recurring: params.recurring } : {}),
+      nickname: params.nickname,
+      active: params.active !== false,
+      metadata: params.metadata,
+    });
+  }
+
+  /**
+   * Retrieve a price from Stripe by ID.
+   */
+  async getPrice(priceId: string): Promise<Stripe.Price> {
+    return this.stripe.prices.retrieve(priceId);
+  }
+
+  /**
+   * List prices from Stripe.
+   */
+  async listPrices(params?: {
+    productId?: string;
+    active?: boolean;
+    limit?: number;
+  }): Promise<Stripe.Price[]> {
+    const res = await this.stripe.prices.list({
+      product: params?.productId,
+      active: params?.active,
+      limit: params?.limit || 50,
+    });
+    return res.data;
+  }
+
+  /**
+   * Create a Stripe Checkout Session for subscription enrollment.
+   */
+  async createSubscriptionCheckoutSession(params: {
+    priceId: string;
+    customerId?: string;
+    customerEmail?: string;
+    successUrl: string;
+    cancelUrl: string;
+    metadata?: Record<string, string>;
+  }): Promise<{ sessionId: string; sessionUrl: string }> {
+    const session = await this.stripe.checkout.sessions.create({
+      mode: 'subscription',
+      line_items: [
+        {
+          price: params.priceId,
+          quantity: 1,
+        },
+      ],
+      ...(params.customerId ? { customer: params.customerId } : {}),
+      ...(params.customerEmail && !params.customerId ? { customer_email: params.customerEmail } : {}),
+      success_url: params.successUrl,
+      cancel_url: params.cancelUrl,
+      metadata: params.metadata,
+    });
+
+    return {
+      sessionId: session.id,
+      sessionUrl: session.url || '',
+    };
+  }
+
+  /**
+   * Retrieve a subscription from Stripe by ID with expanded invoice/payment method references.
+   */
+  async getSubscription(subscriptionId: string): Promise<Stripe.Subscription> {
+    return this.stripe.subscriptions.retrieve(subscriptionId, {
+      expand: ['latest_invoice.payment_intent', 'default_payment_method'],
+    });
+  }
+
+  /**
+   * Cancel a subscription in Stripe either immediately or at period end.
+   */
+  async cancelSubscription(subscriptionId: string, immediately: boolean = false): Promise<Stripe.Subscription> {
+    if (immediately) {
+      return this.stripe.subscriptions.cancel(subscriptionId);
+    }
+    return this.stripe.subscriptions.update(subscriptionId, {
+      cancel_at_period_end: true,
+    });
+  }
 }
 
 export const stripeService = new StripeService();
